@@ -2,9 +2,14 @@ import AVFoundation
 import Combine
 import UIKit
 
-/// 本地视频播放器状态：循环播放（AVQueuePlayer + AVPlayerLooper）、进度、音量、失败重试、退到后台自动暂停。
+/// 本地视频播放器状态：循环播放（AVQueuePlayer + AVPlayerLooper）、倍速（含长按 2 倍速）、进度、音量、失败重试、退到后台自动暂停。
 /// 所有 @Published 属性都只在主线程更新（Combine receive(on: .main) / 主队列定时回调 / 视图事件）。
 final class LocalPlayerModel: ObservableObject {
+    /// 倍速菜单可选档位
+    static let availableRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0]
+    /// 长按临时倍速
+    static let boostRate: Float = 2.0
+
     let player: AVQueuePlayer
 
     @Published private(set) var isPlaying = false
@@ -14,6 +19,10 @@ final class LocalPlayerModel: ObservableObject {
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var errorMessage: String?
     @Published private(set) var volume: Float = 1.0
+    /// 用户选择的倍速（长按结束后恢复到这个值）
+    @Published private(set) var rate: Float = 1.0
+    /// 是否处于长按 2 倍速状态
+    @Published private(set) var isBoosting = false
 
     private let url: URL
     private var looper: AVPlayerLooper?
@@ -23,13 +32,20 @@ final class LocalPlayerModel: ObservableObject {
     private var isSeeking = false
     private var hasStarted = false
 
+    private static func makeTemplateItem(url: URL) -> AVPlayerItem {
+        let item = AVPlayerItem(url: url)
+        // 倍速播放时保持音调（时间域算法，类似主流播放器的变速不变调）
+        item.audioTimePitchAlgorithm = .timeDomain
+        return item
+    }
+
     init(url: URL) {
         self.url = url
 
         let queuePlayer = AVQueuePlayer()
         queuePlayer.automaticallyWaitsToMinimizeStalling = true
         self.player = queuePlayer
-        self.looper = AVPlayerLooper(player: queuePlayer, templateItem: AVPlayerItem(url: url))
+        self.looper = AVPlayerLooper(player: queuePlayer, templateItem: Self.makeTemplateItem(url: url))
 
         observePlayback()
         observeLifecycle()
@@ -48,14 +64,14 @@ final class LocalPlayerModel: ObservableObject {
 
     // MARK: - Controls
 
+    /// 当前实际生效倍速
+    var effectiveRate: Float {
+        isBoosting ? Self.boostRate : rate
+    }
+
     func start() {
-        guard !hasStarted else {
-            player.play()
-            return
-        }
         hasStarted = true
-        activateAudioSession()
-        player.play()
+        resumePlayback()
     }
 
     func stop() {
@@ -64,15 +80,52 @@ final class LocalPlayerModel: ObservableObject {
     }
 
     func togglePlayPause() {
-        if player.timeControlStatus == .playing {
+        if player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
             player.pause()
         } else {
             if errorMessage != nil {
                 retry()
                 return
             }
-            activateAudioSession()
-            player.play()
+            resumePlayback()
+        }
+    }
+
+    private func resumePlayback() {
+        activateAudioSession()
+        let target = effectiveRate
+        player.defaultRate = target
+        player.play()
+        player.rate = target
+    }
+
+    /// 选择倍速档位（播放中立即生效；暂停时记住，下次播放在新倍速下播放）
+    func setRate(_ newRate: Float) {
+        let clamped = min(max(newRate, 0.25), 4.0)
+        rate = clamped
+        applyRate()
+    }
+
+    /// 长按开始：临时切到 2 倍速
+    func beginBoost() {
+        guard !isBoosting else { return }
+        isBoosting = true
+        applyRate()
+    }
+
+    /// 长按结束：恢复用户原来选的倍速
+    func endBoost() {
+        guard isBoosting else { return }
+        isBoosting = false
+        applyRate()
+    }
+
+    private func applyRate() {
+        let target = effectiveRate
+        player.defaultRate = target
+        // 只有本来就在播放/缓冲等待时才改 rate；暂停状态下改 rate 会误触发播放
+        if player.timeControlStatus != .paused {
+            player.rate = target
         }
     }
 
@@ -122,12 +175,11 @@ final class LocalPlayerModel: ObservableObject {
         duration = 0
 
         hasStarted = true
-        activateAudioSession()
         looper = nil
         player.removeAllItems()
-        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+        looper = AVPlayerLooper(player: player, templateItem: Self.makeTemplateItem(url: url))
         player.volume = volume
-        player.play()
+        resumePlayback()
     }
 
     // MARK: - Observation

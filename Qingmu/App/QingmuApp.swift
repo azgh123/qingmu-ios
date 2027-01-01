@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct QingmuApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var settings = AppSettings()
     @StateObject private var library = LocalMediaStore()
     @StateObject private var steamAuth = SteamAuthManager()

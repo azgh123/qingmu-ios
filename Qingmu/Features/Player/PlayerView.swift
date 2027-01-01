@@ -1,9 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// 本地视频全屏播放器（对应轻幕的视频壁纸播放体验）：
-/// 全屏循环播放；单指横滑调进度、左半屏竖滑调亮度、右半屏竖滑调音量；轻点显隐控件，双击暂停；
-/// 「旋转」按 0° → 90° → 180° → 270° 循环；「铺满 / 适应」切换裁切方式。
+/// 全屏视频播放器（主流播放器交互）：
+/// - 整个界面随系统横竖屏一起旋转（点「横屏」后进度条与控制栏一起转过来，可随时切回竖屏，退出恢复竖屏）；
+/// - 倍速：底栏「倍速」按钮展开 0.5x–3.0x 档位，长按画面临时 2 倍速、松手恢复原倍速；
+/// - 手势：轻点显隐控件、双击播放/暂停、横滑调进度、左半屏竖滑调亮度、右半屏竖滑调音量；适应/铺满切换。
 struct LocalPlayerView: View {
     let title: String
     let subtitle: String
@@ -13,8 +14,8 @@ struct LocalPlayerView: View {
 
     @State private var showControls = true
     @State private var autoHideTask: Task<Void, Never>?
-    @State private var rotation = 0
     @State private var fill = false
+    @State private var showSpeedPanel = false
 
     // 进度条与横向手势共用
     @State private var isScrubbing = false
@@ -27,7 +28,11 @@ struct LocalPlayerView: View {
     @State private var dragStartVolume: Float = 0
 
     @State private var hudText: String?
+    @State private var hudIcon: String?
     @State private var hudTask: Task<Void, Never>?
+
+    // 长按 2 倍速：按住达到阈值后 longPressActive 变 true，松手自动复位为 false
+    @GestureState private var longPressActive = false
 
     init(video: LocalVideo) {
         self.title = video.title
@@ -43,24 +48,34 @@ struct LocalPlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let topInset = geo.safeAreaInsets.top
-            let bottomInset = geo.safeAreaInsets.bottom
-            let leading = geo.safeAreaInsets.leading
-            let trailing = geo.safeAreaInsets.trailing
-            let fullW = geo.size.width + leading + trailing
-            let fullH = geo.size.height + topInset + bottomInset
-            let rotated = rotation % 180 != 0
+            let isLandscape = geo.size.width > geo.size.height
 
             ZStack {
                 Color.black.ignoresSafeArea()
 
                 VideoSurface(player: model.player, gravity: fill ? .resizeAspectFill : .resizeAspect)
-                    .frame(width: rotated ? fullH : fullW, height: rotated ? fullW : fullH)
-                    .rotationEffect(.degrees(Double(rotation)))
-                    .offset(x: (leading - trailing) / 2, y: (topInset - bottomInset) / 2)
+                    .ignoresSafeArea()
                     .allowsHitTesting(false)
 
                 gestureLayer(size: geo.size)
+
+                // 暂停时中央大播放按钮（主流播放器样式）
+                if !model.isPlaying && model.isReady && model.errorMessage == nil && !model.isBuffering {
+                    Button {
+                        model.togglePlayPause()
+                        scheduleAutoHide()
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 72, height: 72)
+                            .background(Color.black.opacity(0.42), in: Circle())
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("播放")
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
 
                 if model.isBuffering || (!model.isReady && model.errorMessage == nil) {
                     ProgressView().tint(.white)
@@ -71,17 +86,23 @@ struct LocalPlayerView: View {
                 }
 
                 if let hudText {
-                    Text(hudText)
-                        .font(.system(size: 15, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 9)
-                        .background(Color.black.opacity(0.62), in: Capsule())
-                        .transition(.opacity)
+                    HStack(spacing: 6) {
+                        if let hudIcon {
+                            Image(systemName: hudIcon)
+                                .font(.system(size: 14, weight: .bold))
+                        }
+                        Text(hudText)
+                            .font(.system(size: 15, weight: .semibold))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.64), in: Capsule())
+                    .transition(.opacity)
                 }
 
-                controls
+                controls(isLandscape: isLandscape)
                     .opacity(showControls ? 1 : 0)
                     .allowsHitTesting(showControls)
             }
@@ -91,6 +112,7 @@ struct LocalPlayerView: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
+            OrientationManager.shared.enterPlayer()
             model.start()
             UIApplication.shared.isIdleTimerDisabled = true
             scheduleAutoHide()
@@ -99,11 +121,15 @@ struct LocalPlayerView: View {
             autoHideTask?.cancel()
             hudTask?.cancel()
             model.stop()
+            OrientationManager.shared.exitPlayer()
             UIApplication.shared.isIdleTimerDisabled = false
+        }
+        .onChange(of: longPressActive) { active in
+            handleLongPress(active)
         }
     }
 
-    // MARK: - Layers
+    // MARK: - Gesture layer
 
     private func gestureLayer(size: CGSize) -> some View {
         let doubleTap = TapGesture(count: 2).onEnded {
@@ -111,7 +137,12 @@ struct LocalPlayerView: View {
             scheduleAutoHide()
         }
         let singleTap = TapGesture(count: 1).onEnded {
-            toggleControls()
+            if showSpeedPanel {
+                withAnimation(.easeInOut(duration: 0.18)) { showSpeedPanel = false }
+                scheduleAutoHide()
+            } else {
+                toggleControls()
+            }
         }
         let drag = DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .onChanged { value in
@@ -120,26 +151,46 @@ struct LocalPlayerView: View {
             .onEnded { _ in
                 handleDragEnded()
             }
+        let longPress = LongPressGesture(minimumDuration: 0.28, maximumDistance: 16)
+            .updating($longPressActive) { current, state, _ in
+                state = current
+            }
         return Color.clear
             .contentShape(Rectangle())
             .gesture(drag)
+            .simultaneousGesture(longPress)
             .simultaneousGesture(doubleTap.exclusively(before: singleTap))
     }
 
-    private var controls: some View {
+    // MARK: - Controls
+
+    private func controls(isLandscape: Bool) -> some View {
         VStack(spacing: 0) {
-            topBar
+            topBar(isLandscape: isLandscape)
             Spacer(minLength: 0)
-            bottomBar
+            if showSpeedPanel {
+                speedPanel
+                    .padding(.bottom, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            bottomBar(isLandscape: isLandscape)
         }
+        .animation(.easeInOut(duration: 0.18), value: showSpeedPanel)
     }
 
-    private var topBar: some View {
-        HStack(spacing: 8) {
-            circleButton("xmark") {
-                dismiss()
+    private func topBar(isLandscape: Bool) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                closePlayer()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Color.black.opacity(0.42), in: Circle())
             }
-            .accessibilityLabel("关闭")
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -151,40 +202,75 @@ struct LocalPlayerView: View {
                     .foregroundStyle(.white.opacity(0.65))
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
 
-            circleButton("rotate.right") {
-                rotate()
-            }
-            .accessibilityLabel("旋转")
-
-            circleButton(fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                fill.toggle()
+            Button {
+                OrientationManager.shared.toggleOrientation()
                 scheduleAutoHide()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isLandscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 12, weight: .bold))
+                    Text(isLandscape ? "竖屏" : "横屏")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.black.opacity(0.42), in: Capsule())
             }
-            .accessibilityLabel(fill ? "适应屏幕" : "铺满屏幕")
+            .buttonStyle(.plain)
+            .accessibilityLabel(isLandscape ? "切回竖屏" : "横屏全屏")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, isLandscape ? 24 : 14)
         .padding(.top, 6)
-        .padding(.bottom, 34)
+        .padding(.bottom, 30)
         .background(
-            LinearGradient(colors: [Color.black.opacity(0.65), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color.black.opacity(0.62), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
         )
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 12) {
+    private var speedPanel: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(LocalPlayerModel.availableRates, id: \.self) { value in
+                    let selected = abs(model.rate - value) < 0.001
+                    Button {
+                        model.setRate(value)
+                        showHUD("已切换 \(Self.formatRate(value)) 倍速", icon: "speedometer")
+                        withAnimation(.easeInOut(duration: 0.18)) { showSpeedPanel = false }
+                        scheduleAutoHide()
+                    } label: {
+                        Text(Self.formatRate(value))
+                            .font(.system(size: 14, weight: selected ? .bold : .medium))
+                            .foregroundStyle(selected ? Color.black : Color.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(selected ? Color.white : Color.white.opacity(0.16), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+        }
+        .frame(height: 40)
+        .background(Color.black.opacity(0.5), in: Capsule())
+        .padding(.horizontal, 16)
+    }
+
+    private func bottomBar(isLandscape: Bool) -> some View {
+        VStack(spacing: 8) {
             playbackSlider
 
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Button {
                     model.togglePlayPause()
                     scheduleAutoHide()
                 } label: {
                     Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 20, weight: .bold))
+                        .font(.system(size: 19, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 52, height: 52)
+                        .frame(width: 46, height: 46)
                         .background(Color.white.opacity(0.16), in: Circle())
                         .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
                 }
@@ -193,20 +279,52 @@ struct LocalPlayerView: View {
 
                 Spacer(minLength: 0)
 
-                Text(fill ? "铺满" : "适应")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.1), in: Capsule())
+                // 倍速
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { showSpeedPanel.toggle() }
+                    if showSpeedPanel {
+                        autoHideTask?.cancel()
+                    } else {
+                        scheduleAutoHide()
+                    }
+                } label: {
+                    Text("\(Self.formatRate(model.effectiveRate)) 倍速")
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(speedPillHighlighted ? Color.black : Color.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(speedPillHighlighted ? Color.white : Color.white.opacity(0.16), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("播放倍速")
+
+                // 铺满 / 适应
+                Button {
+                    fill.toggle()
+                    scheduleAutoHide()
+                } label: {
+                    Text(fill ? "铺满" : "适应")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.16), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(fill ? "切换为适应屏幕" : "切换为铺满屏幕")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
+        .padding(.horizontal, isLandscape ? 24 : 16)
+        .padding(.bottom, 8)
         .padding(.top, 26)
         .background(
-            LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.74)], startPoint: .top, endPoint: .bottom)
         )
+    }
+
+    private var speedPillHighlighted: Bool {
+        showSpeedPanel || model.isBoosting || abs(model.rate - 1.0) > 0.001
     }
 
     private var playbackSlider: some View {
@@ -245,17 +363,6 @@ struct LocalPlayerView: View {
         }
     }
 
-    private func circleButton(_ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
-                .background(Color.black.opacity(0.45), in: Circle())
-        }
-        .buttonStyle(.plain)
-    }
-
     private func errorOverlay(_ message: String) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -271,7 +378,7 @@ struct LocalPlayerView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Button("返回") {
-                    dismiss()
+                    closePlayer()
                 }
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
@@ -298,10 +405,34 @@ struct LocalPlayerView: View {
         .background(Color.black.opacity(0.66), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    // MARK: - Gestures
+    // MARK: - Long press boost
+
+    private func handleLongPress(_ active: Bool) {
+        if active {
+            guard dragMode == 0 else { return }
+            if showSpeedPanel {
+                withAnimation(.easeInOut(duration: 0.15)) { showSpeedPanel = false }
+            }
+            model.beginBoost()
+            hudText = "2.0x 倍速播放中"
+            hudIcon = "forward.fill"
+            autoHideTask?.cancel()
+            hudTask?.cancel()
+        } else {
+            model.endBoost()
+            scheduleHUDRemoval()
+            scheduleAutoHide()
+        }
+    }
+
+    // MARK: - Drag gestures
 
     private func handleDragChanged(_ value: DragGesture.Value, size: CGSize) {
         if dragMode == 0 {
+            if model.isBoosting { model.endBoost() }
+            if showSpeedPanel {
+                withAnimation(.easeInOut(duration: 0.15)) { showSpeedPanel = false }
+            }
             let dx = value.translation.width
             let dy = value.translation.height
             if abs(dx) > abs(dy) {
@@ -328,16 +459,19 @@ struct LocalPlayerView: View {
             let target = min(max(dragStartTime + delta, 0), duration)
             scrubValue = target
             model.scrub(to: target)
+            hudIcon = "timeline.selection"
             hudText = "\(Self.formatTime(target)) / \(Self.formatTime(model.duration))"
         case 2:
             let delta = -Double(value.translation.height / max(size.height, 1))
             let brightness = min(max(dragStartBrightness + CGFloat(delta), 0.02), 1.0)
             UIScreen.main.brightness = brightness
+            hudIcon = "sun.max.fill"
             hudText = "亮度 \(Int(brightness * 100))%"
         case 3:
             let delta = -Float(value.translation.height / max(size.height, 1))
             let newVolume = min(max(dragStartVolume + delta, 0), 1)
             model.setVolume(newVolume)
+            hudIcon = "volume.fill"
             hudText = "音量 \(Int(newVolume * 100))%"
         default:
             break
@@ -355,7 +489,7 @@ struct LocalPlayerView: View {
         scheduleAutoHide()
     }
 
-    // MARK: - Controls visibility
+    // MARK: - Controls visibility & HUD
 
     private func toggleControls() {
         withAnimation(.easeInOut(duration: 0.2)) {
@@ -372,29 +506,47 @@ struct LocalPlayerView: View {
         autoHideTask?.cancel()
         autoHideTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled, dragMode == 0, !isScrubbing else { return }
+            guard !Task.isCancelled, !isScrubbing, dragMode == 0, !showSpeedPanel, !longPressActive else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
                 showControls = false
             }
         }
     }
 
+    private func showHUD(_ text: String, icon: String? = nil) {
+        hudIcon = icon
+        hudText = text
+        hudTask?.cancel()
+        scheduleHUDRemoval()
+    }
+
     private func scheduleHUDRemoval() {
         hudTask?.cancel()
         hudTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 900_000_000)
-            guard !Task.isCancelled, dragMode == 0 else { return }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, dragMode == 0, !longPressActive else { return }
             withAnimation(.easeOut(duration: 0.2)) {
                 hudText = nil
+                hudIcon = nil
             }
         }
     }
 
-    private func rotate() {
-        withAnimation(.easeInOut(duration: 0.25)) {
-            rotation = (rotation + 90) % 360
+    private func closePlayer() {
+        autoHideTask?.cancel()
+        hudTask?.cancel()
+        OrientationManager.shared.exitPlayer()
+        dismiss()
+    }
+
+    // MARK: - Formatting
+
+    private static func formatRate(_ rate: Float) -> String {
+        let v = Double(rate)
+        if v == v.rounded() {
+            return String(format: "%.1fx", v) // 1.0x / 2.0x / 3.0x
         }
-        scheduleAutoHide()
+        return String(format: "%gx", v) // 0.5x / 0.75x / 1.25x / 1.5x / 2.5x
     }
 
     private static func formatTime(_ seconds: Double) -> String {
