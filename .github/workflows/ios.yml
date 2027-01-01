@@ -5,10 +5,22 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      clean_modules:
+        description: "Skip compiler-module cache (cold Release build)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ios-build-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  XCODEGEN_VERSION: "2.49.1"
+  XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
 
 jobs:
   build:
@@ -18,17 +30,110 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Show Xcode version
+      - name: Show Xcode version and fingerprint toolchain
+        id: toolchain
         run: |
+          set -euo pipefail
           sudo xcode-select -s /Applications/Xcode.app
-          xcodebuild -version
+          xcode_version="$(xcodebuild -version)"
+          developer_dir="$(xcode-select -p)"
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          sdk_build="$(xcrun --sdk iphoneos --show-sdk-build-version)"
+          os_build="$(sw_vers -buildVersion)"
+          host_arch="$(uname -m)"
+          work_path="$(pwd -P)"
+          printf '%s\n' "$xcode_version" "$sdk_version"
+          fingerprint="$(
+            {
+              printf '%s\n' "$xcode_version" "$developer_dir" "$sdk_version" "$sdk_build"
+              printf '%s\n' "$os_build" "$host_arch" "$work_path"
+              printf '%s\n' "${ImageOS:-unknown}" "${ImageVersion:-$GITHUB_RUN_ID}"
+            } | shasum -a 256 | awk '{print $1}'
+          )"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Cache pinned XcodeGen release archive
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/qingmu-ci/xcodegen-${{ env.XCODEGEN_VERSION }}/xcodegen.zip
+          key: xcodegen-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODEGEN_VERSION }}-${{ env.XCODEGEN_SHA256 }}
+
+      - name: Install pinned XcodeGen (verified prebuilt)
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          cache="$HOME/.cache/qingmu-ci/xcodegen-$XCODEGEN_VERSION"
+          archive="$cache/xcodegen.zip"
+          temp_archive="$cache/xcodegen.zip.part"
+          mkdir -p "$cache"
+
+          verify_zip() {
+            test -f "$1" &&
+              printf '%s  %s\n' "$XCODEGEN_SHA256" "$1" | shasum -a 256 -c -
+          }
+
+          if ! verify_zip "$archive"; then
+            if test -f "$archive"; then
+              echo "::warning::Cached XcodeGen archive failed SHA256 verification; downloading a fresh copy."
+              rm -f "$archive"
+            fi
+            url="https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+            if curl --fail --silent --show-error --location --retry 2 \
+              --connect-timeout 15 --max-time 90 --proto '=https' --proto-redir '=https' \
+              --output "$temp_archive" "$url"; then
+              # An untrusted or corrupt download must not execute or fall through.
+              verify_zip "$temp_archive"
+              mv "$temp_archive" "$archive"
+            else
+              rm -f "$temp_archive"
+              echo "::warning::Release download unavailable; falling back to the same Homebrew formula version."
+              export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+              formula_version="$(brew info --json=v2 xcodegen | python3 -c 'import json, sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])')"
+              if test "$formula_version" != "$XCODEGEN_VERSION"; then
+                echo "::error::Homebrew has $formula_version, expected $XCODEGEN_VERSION. Refusing version drift."
+                exit 1
+              fi
+              brew install xcodegen
+              binary="$(brew --prefix xcodegen)/bin/xcodegen"
+            fi
+          fi
+
+          if test -f "$archive"; then
+            # Keep the full distribution (bin and share/SettingPresets) together.
+            unpack="$(mktemp -d "$RUNNER_TEMP/qingmu-xcodegen.XXXXXX")"
+            unzip -q "$archive" -d "$unpack"
+            binary="$unpack/xcodegen/bin/xcodegen"
+            test -x "$binary"
+            test -d "$unpack/xcodegen/share/xcodegen/SettingPresets"
+          fi
+
+          # Runner is Intel. Do not silently download an ARM-only executable.
+          lipo -verify_arch x86_64 "$binary"
+          version="$("$binary" --version)"
+          echo "$version"
+          python3 -c 'import re, sys; versions = re.findall(r"(?<![0-9.])\d+\.\d+\.\d+(?![0-9.])", sys.argv[1]); assert versions == [sys.argv[2]], "Unexpected XcodeGen version"' "$version" "$XCODEGEN_VERSION"
+          echo "XCODEGEN_BIN=$binary" >> "$GITHUB_ENV"
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          "$XCODEGEN_BIN" generate
+          test -s Qingmu.xcodeproj/project.pbxproj
+          # Catch an incomplete XcodeGen distribution without its iOS presets.
+          grep -Eq 'SDKROOT[[:space:]]*=[[:space:]]*"?iphoneos"?;' Qingmu.xcodeproj/project.pbxproj
+
+      # Only compiler module cache is reused, never app products or object files.
+      # The key includes the installed toolchain/SDK/runner image and native inputs.
+      - name: Cache compiler modules (not build products)
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.clean_modules }}
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: build/ModuleCache.noindex
+          key: qingmu-module-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ env.XCODEGEN_VERSION }}-${{ hashFiles('project.yml', 'Qingmu/Bridge/**', 'Vendor/**') }}
 
       - name: Build (iPhoneOS, unsigned)
         run: |
@@ -48,7 +153,11 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Qingmu.app Payload/Qingmu.app
+          test -s Payload/Qingmu.app/Qingmu
+          lipo -verify_arch arm64 Payload/Qingmu.app/Qingmu
+          plutil -lint Payload/Qingmu.app/Info.plist
           zip -r -q Qingmu-unsigned.ipa Payload
+          unzip -tq Qingmu-unsigned.ipa
           ls -lh Qingmu-unsigned.ipa
 
       - name: Upload IPA artifact
