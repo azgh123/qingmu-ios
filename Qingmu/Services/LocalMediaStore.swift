@@ -29,7 +29,7 @@ final class LocalMediaStore: ObservableObject {
     private let defaults: UserDefaults
     private let storageKey = "local.library.v1"
 
-    static var mediaDirectory: URL {
+    nonisolated static var mediaDirectory: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("LocalMedia", isDirectory: true)
