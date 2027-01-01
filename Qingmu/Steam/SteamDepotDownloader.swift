@@ -366,11 +366,14 @@ final class SteamDepotDownloader: @unchecked Sendable {
         return ParsedManifest(depotID: depotID, manifestGID: manifestGID, files: files)
     }
 
+    /// 下载并解密单个数据块。
+    /// nodeStart 决定主节点：前两次尝试固定用同一个主节点，保持 HTTP 长连接复用（最大化吞吐）；
+    /// 只有主节点失败后才按 nodeStart+attempt 轮换到备用节点。
     private func fetchChunk(
         _ chunk: ManifestChunk,
         depotKey: Data,
         nodes: [CDNNode],
-        startIndex: Int,
+        nodeStart: Int,
         cache: CDNTokenCache,
         cm: SteamCMClient,
         session: URLSession
@@ -382,11 +385,11 @@ final class SteamDepotDownloader: @unchecked Sendable {
         var lastError: Error = SteamDownloadError.httpStatus(0)
         for attempt in 0..<5 {
             try Task.checkCancellation()
-            let node = nodes[(startIndex + attempt) % nodes.count]
+            let node = nodes[(nodeStart + attempt) % nodes.count]
             let token = await cache.token(host: node.host, cm: cm, forceRefresh: attempt > 0 && attempt % 2 == 0)
             guard let url = makeURL(node: node, command: command, token: token) else { continue }
             do {
-                let raw = try await httpData(url: url, timeout: 35, session: session)
+                let raw = try await httpData(url: url, timeout: 25, session: session)
                 let out = try SteamCrypto.processChunk(compressed: raw, uncompressedLength: chunk.cbOriginal, crc: chunk.crc, depotKey: depotKey)
                 return out
             } catch is CancellationError {
@@ -399,9 +402,44 @@ final class SteamDepotDownloader: @unchecked Sendable {
             } catch {
                 lastError = error
             }
-            try? await Task.sleep(nanoseconds: UInt64(min(3, attempt + 1)) * 250_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(min(3, attempt + 1)) * 200_000_000)
         }
         throw lastError
+    }
+
+    /// 对候选 CDN 节点做一次轻量测速（并发拉取第一个块的规模，3 秒超时），按完成快慢排序。
+    /// 返回排好序的节点列表，以及测速成功的节点数（fastCount，用于决定只让多少个快节点承载并发）。
+    private func rankNodesByProbe(
+        _ candidates: [CDNNode],
+        command: String,
+        cache: CDNTokenCache,
+        cm: SteamCMClient,
+        session: URLSession
+    ) async -> (nodes: [CDNNode], fastCount: Int) {
+        guard candidates.count > 1, !command.isEmpty else { return (candidates, 0) }
+        var completed: [(index: Int, elapsed: TimeInterval)] = []
+        await withTaskGroup(of: (Int, TimeInterval)?.self) { group in
+            for (i, node) in candidates.enumerated() {
+                group.addTask { [self] in
+                    let t0 = Date()
+                    let token = await cache.token(host: node.host, cm: cm)
+                    guard let url = makeURL(node: node, command: command, token: token) else { return nil }
+                    do {
+                        _ = try await httpData(url: url, timeout: 3.0, session: session)
+                        return (i, Date().timeIntervalSince(t0))
+                    } catch {
+                        return nil
+                    }
+                }
+            }
+            for await result in group {
+                if let result { completed.append((result.0, result.1)) }
+            }
+        }
+        guard !completed.isEmpty else { return (candidates, 0) }
+        let ranked = completed.sorted { $0.elapsed < $1.elapsed }.map { $0.index }
+        let rest = candidates.indices.filter { !ranked.contains($0) }
+        return ((ranked + rest).map { candidates[$0] }, completed.count)
     }
 
     private func collectFileBytes(
@@ -415,7 +453,7 @@ final class SteamDepotDownloader: @unchecked Sendable {
         let size = Int(file.size)
         guard size > 0, size <= 16 * 1024 * 1024 else { throw SteamDownloadError.projectNotFound }
         var result = Data(count: size)
-        let batchSize = 4
+        let batchSize = 8
         var index = 0
         while index < file.chunks.count {
             try Task.checkCancellation()
@@ -423,8 +461,9 @@ final class SteamDepotDownloader: @unchecked Sendable {
             try await withThrowingTaskGroup(of: (Int, Data).self) { group in
                 for i in index..<end {
                     let chunk = file.chunks[i]
+                    let nodeStart = i % 2
                     group.addTask { [self] in
-                        let data = try await self.fetchChunk(chunk, depotKey: depotKey, nodes: nodes, startIndex: i, cache: cache, cm: cm, session: session)
+                        let data = try await self.fetchChunk(chunk, depotKey: depotKey, nodes: nodes, nodeStart: nodeStart, cache: cache, cm: cm, session: session)
                         return (i, data)
                     }
                 }
@@ -534,7 +573,7 @@ final class SteamDepotDownloader: @unchecked Sendable {
         // 4. 下载并解析清单（轮换节点重试；Android fastly 备用节点始终在列）
         progress(DownloadProgressInfo(stage: "正在从 Steam CDN 获取文件清单", fraction: 0.04, receivedBytes: 0, totalBytes: 0))
         let sessionConfig = URLSessionConfiguration.ephemeral
-        sessionConfig.httpMaximumConnectionsPerHost = 8
+        sessionConfig.httpMaximumConnectionsPerHost = 16
         sessionConfig.waitsForConnectivity = false
         sessionConfig.timeoutIntervalForRequest = 35
         let session = URLSession(configuration: sessionConfig)
@@ -594,9 +633,26 @@ final class SteamDepotDownloader: @unchecked Sendable {
             throw SteamDownloadError.videoFileMissing(cleanedFile)
         }
 
-        // 6. 并发下载并解密视频块
+        // 6. 节点测速：用第一个块做探针并发测各候选节点，把快的排到最前面（最多多花约 3 秒）
         let totalSize = Int(videoFile.size)
         let totalCompressed = Int64(videoFile.chunks.reduce(0) { $0 + Int64($1.cbCompressed) })
+        var rankedNodeList = chunkNodes
+        var primaryNodeCount = min(2, max(1, chunkNodes.count))
+        if let firstChunk = videoFile.chunks.first {
+            let probeCommand = "depot/\(Self.appID)/chunk/\(firstChunk.sha.map { String(format: "%02x", $0) }.joined())"
+            progress(DownloadProgressInfo(stage: "正在选择最快的下载节点", fraction: 0.03, receivedBytes: 0, totalBytes: totalCompressed))
+            let probe = await rankNodesByProbe(Array(chunkNodes.prefix(6)), command: probeCommand, cache: cache, cm: cm, session: session)
+            rankedNodeList = probe.nodes + Array(chunkNodes.dropFirst(6))
+            if probe.fastCount > 0 {
+                // 只让测速成功的快节点承载并发，测速失败的慢节点留作失败重试兜底
+                primaryNodeCount = min(2, probe.fastCount)
+            }
+        }
+        let nodesForDownload = rankedNodeList
+        let primaryNodes = primaryNodeCount
+
+        // 7. 滑动窗口并发下载并解密视频块：12 个 worker 共享一个队列，谁下完谁立刻领下一块，
+        //    不再「4 块一批、每批等最慢的块」；worker 绑定前 1~2 个快节点保持长连接复用。
         let title = (jsonObj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? item.title
         progress(DownloadProgressInfo(stage: "正在下载并解密视频", fraction: 0.05, receivedBytes: 0, totalBytes: totalCompressed))
 
@@ -609,34 +665,45 @@ final class SteamDepotDownloader: @unchecked Sendable {
 
         let totalCompressedRef = totalCompressed
         let progressBox = writer
-        let batchSize = 4
-        var index = 0
+        let allChunks = videoFile.chunks
+        let totalChunks = allChunks.count
+        let workerCount = min(12, max(1, totalChunks))
+        var nextChunk = 0
+        var finishedChunks = 0
         do {
-            while index < videoFile.chunks.count {
-                try Task.checkCancellation()
-                let end = min(index + batchSize, videoFile.chunks.count)
-                try await withThrowingTaskGroup(of: (Int, Int, Data).self) { group in
-                    for i in index..<end {
-                        let chunk = videoFile.chunks[i]
-                        group.addTask { [self] in
-                            let data = try await self.fetchChunk(chunk, depotKey: depotKey, nodes: chunkNodes, startIndex: i, cache: cache, cm: cm, session: session)
-                            return (i, data.count, data)
-                        }
-                    }
-                    for try await (i, plainCount, data) in group {
-                        let offset = UInt64(videoFile.chunks[i].offset)
-                        writer.writeChunk(data, at: offset)
-                        let cbCompressed = Int64(videoFile.chunks[i].cbCompressed)
-                        progressBox.addProgress(cbCompressed) { received, _ in
-                            let frac = totalCompressedRef > 0 ? Double(received) / Double(totalCompressedRef) : 0
-                            Task { @MainActor in
-                                progress(DownloadProgressInfo(stage: "正在下载并解密视频", fraction: min(0.99, max(0.05, frac)), receivedBytes: received, totalBytes: totalCompressedRef))
-                            }
-                        }
-                        _ = plainCount
+            try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+                let initial = min(workerCount, totalChunks)
+                for slot in 0..<initial {
+                    let idx = nextChunk
+                    nextChunk += 1
+                    let chunk = allChunks[idx]
+                    let nodeStart = slot % primaryNodes
+                    group.addTask { [self] in
+                        let data = try await self.fetchChunk(chunk, depotKey: depotKey, nodes: nodesForDownload, nodeStart: nodeStart, cache: cache, cm: cm, session: session)
+                        return (idx, data)
                     }
                 }
-                index = end
+                while let (idx, data) = try await group.next() {
+                    writer.writeChunk(data, at: allChunks[idx].offset)
+                    finishedChunks += 1
+                    let cbCompressed = Int64(allChunks[idx].cbCompressed)
+                    progressBox.addProgress(cbCompressed) { received, _ in
+                        let frac = totalCompressedRef > 0 ? Double(received) / Double(totalCompressedRef) : 0
+                        Task { @MainActor in
+                            progress(DownloadProgressInfo(stage: "正在下载并解密视频", fraction: min(0.99, max(0.05, frac)), receivedBytes: received, totalBytes: totalCompressedRef))
+                        }
+                    }
+                    if nextChunk < totalChunks {
+                        let nextIdx = nextChunk
+                        nextChunk += 1
+                        let chunk = allChunks[nextIdx]
+                        let nodeStart = finishedChunks % primaryNodes
+                        group.addTask { [self] in
+                            let data = try await self.fetchChunk(chunk, depotKey: depotKey, nodes: nodesForDownload, nodeStart: nodeStart, cache: cache, cm: cm, session: session)
+                            return (nextIdx, data)
+                        }
+                    }
+                }
             }
             writer.close()
             progress(DownloadProgressInfo(stage: "正在校验文件完整性", fraction: 0.995, receivedBytes: totalCompressed, totalBytes: totalCompressed))
