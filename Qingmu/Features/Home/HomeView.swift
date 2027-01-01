@@ -89,6 +89,9 @@ struct HomeView: View {
         .onChange(of: settings.browseMode) { mode in
             store.setBrowseMode(mode)
         }
+        .onChange(of: settings.steamAPIKey) { key in
+            store.setAPIKey(key)
+        }
     }
 
     // MARK: - Header
@@ -281,7 +284,7 @@ struct HomeView: View {
     // MARK: - Actions
 
     private func startStore() async {
-        await store.start(mode: settings.browseMode)
+        await store.start(mode: settings.browseMode, apiKey: settings.steamAPIKey)
     }
 
     private func resetAll() {

@@ -66,6 +66,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(browseMode.rawValue, forKey: Keys.browseMode) }
     }
 
+    /// Steam Web API Key：填了之后工坊列表走 api.steampowered.com 直连；留空走社区网页
+    @Published var steamAPIKey: String {
+        didSet { defaults.set(steamAPIKey, forKey: Keys.steamAPIKey) }
+    }
+
     @Published private(set) var noticeAccepted: Bool
 
     private let defaults: UserDefaults
@@ -76,6 +81,7 @@ final class AppSettings: ObservableObject {
         static let landscapeColumns = "settings.landscapeColumns"
         static let browseMode = "settings.browseMode"
         static let noticeRevision = "settings.noticeRevision"
+        static let steamAPIKey = "settings.steamAPIKey"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -89,11 +95,16 @@ final class AppSettings: ObservableObject {
         self.landscapeColumns = [2, 3, 4, 5, 6].contains(landscape) ? landscape : 4
 
         self.browseMode = BrowseModeSetting(rawValue: defaults.string(forKey: Keys.browseMode) ?? "") ?? .infinite
+        self.steamAPIKey = defaults.string(forKey: Keys.steamAPIKey) ?? ""
         self.noticeAccepted = defaults.integer(forKey: Keys.noticeRevision) >= AppSettings.noticeRevision
     }
 
     func acceptNotice() {
         defaults.set(AppSettings.noticeRevision, forKey: Keys.noticeRevision)
         noticeAccepted = true
+    }
+
+    var trimmedAPIKey: String {
+        steamAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

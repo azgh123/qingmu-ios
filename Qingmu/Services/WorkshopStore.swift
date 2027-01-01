@@ -21,6 +21,7 @@ final class WorkshopStore: ObservableObject {
     @Published private(set) var query = ""
     @Published private(set) var filters: Filters
     @Published private(set) var sort: Ranking
+    @Published private(set) var apiKey = ""
 
     private let repository = WorkshopRepository()
     private let defaults: UserDefaults
@@ -61,8 +62,9 @@ final class WorkshopStore: ObservableObject {
 
     // MARK: - Lifecycle
 
-    func start(mode: BrowseModeSetting) async {
+    func start(mode: BrowseModeSetting, apiKey: String = "") async {
         pageSize = mode == .paged ? 60 : 50
+        self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         started = true
         await reload()
     }
@@ -71,6 +73,13 @@ final class WorkshopStore: ObservableObject {
         let size = mode == .paged ? 60 : 50
         guard size != pageSize else { return }
         pageSize = size
+        scheduleReload()
+    }
+
+    func setAPIKey(_ key: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != apiKey else { return }
+        apiKey = trimmed
         scheduleReload()
     }
 
@@ -120,7 +129,7 @@ final class WorkshopStore: ObservableObject {
         isLoadingMore = false
         loadMoreError = nil
         do {
-            let result = try await repository.browse(query: query, filters: filters, sort: sort, page: target, perPage: size)
+            let result = try await repository.browse(query: query, filters: filters, sort: sort, page: target, perPage: size, apiKey: apiKey)
             guard gen == generation else { return }
             items = result.items
             currentPage = min(target, max(1, result.pages))
@@ -159,7 +168,8 @@ final class WorkshopStore: ObservableObject {
                 filters: currentFilters,
                 sort: currentSort,
                 page: 1,
-                perPage: size
+                perPage: size,
+                apiKey: apiKey
             )
             guard gen == generation else { return }
             items = result.items
@@ -180,7 +190,7 @@ final class WorkshopStore: ObservableObject {
         let gen = generation
         let next = currentPage + 1
         do {
-            let result = try await repository.browse(query: query, filters: filters, sort: sort, page: next, perPage: pageSize)
+            let result = try await repository.browse(query: query, filters: filters, sort: sort, page: next, perPage: pageSize, apiKey: apiKey)
             guard gen == generation else {
                 isLoadingMore = false
                 return

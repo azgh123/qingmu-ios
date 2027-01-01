@@ -3,6 +3,8 @@ import SwiftUI
 /// 设置页（对应 settings_page.dart）：外观、浏览布局、关于、iOS 版限制说明。
 struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
+    @State private var keyDraft = ""
+    @State private var showKey = false
 
     var body: some View {
         ScrollView {
@@ -39,6 +41,73 @@ struct SettingsView: View {
                             }
                         }
                     }
+                }
+
+                sectionLabel("Steam API Key（直连取壁纸用）")
+                card {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Group {
+                                if showKey {
+                                    TextField("粘贴 32 位 Steam Web API Key", text: $keyDraft)
+                                } else {
+                                    SecureField("粘贴 32 位 Steam Web API Key", text: $keyDraft)
+                                }
+                            }
+                            .font(.system(size: 14))
+                            .foregroundStyle(Color.wfText)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+
+                            Button {
+                                showKey.toggle()
+                            } label: {
+                                Image(systemName: showKey ? "eye.slash" : "eye")
+                                    .foregroundStyle(Color.wfMuted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color.wfControl, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                        Text(settings.trimmedAPIKey.isEmpty ? "当前：社区网页模式（需能访问 steamcommunity.com）" : "当前：API 直连模式（无需访问 steamcommunity.com）")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.wfMuted)
+
+                        HStack(spacing: 10) {
+                            Button("保存并应用") {
+                                settings.steamAPIKey = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.wfOnAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.wfAccent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .buttonStyle(.plain)
+
+                            Button("清除") {
+                                keyDraft = ""
+                                settings.steamAPIKey = ""
+                            }
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.wfMuted)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color.wfControl, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .buttonStyle(.plain)
+                        }
+
+                        Text("填了 Key 后，工坊列表走 api.steampowered.com 直连，国内网络不用翻墙就能刷出壁纸列表和封面图。Key 只需申请一次、免费。\n申请方法：用能打开 Steam 社区的电脑或手机浏览器访问 steamcommunity.com/dev/apikey，域名填 localhost，提交后复制那串 32 位 Key 粘贴到这里。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.wfMuted)
+                            .lineSpacing(5)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(16)
+                }
+                .onAppear {
+                    if keyDraft.isEmpty { keyDraft = settings.steamAPIKey }
                 }
 
                 sectionLabel("关于")
