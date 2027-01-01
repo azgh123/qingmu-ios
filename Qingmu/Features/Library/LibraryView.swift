@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private struct RemotePlayRequest: Identifiable {
@@ -11,9 +12,12 @@ private struct RemotePlayRequest: Identifiable {
 struct LibraryView: View {
     @EnvironmentObject private var library: LocalMediaStore
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var auth: SteamAuthManager
 
     @StateObject private var pcStore = PCVideoStore()
     @State private var selectedTab = 0
+    @State private var showSteamLogin = false
+    @State private var reconnectingSteam = false
 
     @State private var showImporter = false
     @State private var importError: String?
@@ -31,21 +35,21 @@ struct LibraryView: View {
 
             VStack(spacing: 8) {
                 Picker("视频来源", selection: $selectedTab) {
-                    Text("电脑壁纸库").tag(0)
-                    Text("手机本地 (\(library.items.count))").tag(1)
+                    Text("本机视频 (\(library.items.count))").tag(0)
+                    Text("电脑壁纸库").tag(1)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
 
-                if selectedTab == 0 {
+                if selectedTab == 1 {
                     pcContent
                 } else {
                     localContent
                 }
             }
 
-            if selectedTab == 1 {
+            if selectedTab == 0 {
                 Button {
                     showImporter = true
                 } label: {
@@ -90,6 +94,72 @@ struct LibraryView: View {
         }
         .fullScreenCover(item: $playingRemote) { req in
             LocalPlayerView(title: req.title, url: req.url)
+        }
+        .sheet(isPresented: $showSteamLogin) {
+            SteamLoginSheet()
+                .environmentObject(auth)
+        }
+    }
+
+    @ViewBuilder
+    private var steamAccountCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(auth.isLoggedIn ? Color.wfAccent : Color.orange)
+                    .frame(width: 8, height: 8)
+                Text(auth.isLoggedIn ? "Steam 已登录：\(auth.accountName)" : (auth.hasSavedCredentials ? "已保存 Steam 登录凭证（未连接）" : "未登录 Steam"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.wfText)
+                    .lineLimit(1)
+                Spacer()
+                if auth.isLoggedIn {
+                    Button("退出") { auth.logout() }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.orange)
+                } else {
+                    Button {
+                        showSteamLogin = true
+                    } label: {
+                        Text("登录")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color.wfOnAccent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.wfAccent, in: Capsule())
+                    }
+                    if auth.hasSavedCredentials {
+                        Button {
+                            reconnectSavedSteam()
+                        } label: {
+                            Text(reconnectingSteam ? "连接中" : "快速连接")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.wfAccent)
+                        }
+                        .disabled(reconnectingSteam)
+                    }
+                }
+            }
+            Text("在「探索」里点开任意壁纸详情 → 点「下载视频到手机」，下载完会直接在本机全屏循环播放。")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.wfMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .background(Color.wfCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.wfSubtle.opacity(0.6), lineWidth: 1))
+        .padding(.horizontal, 16)
+    }
+
+    private func reconnectSavedSteam() {
+        reconnectingSteam = true
+        Task { @MainActor in
+            defer { reconnectingSteam = false }
+            do {
+                try await auth.reloginWithSavedToken()
+            } catch {
+                showSteamLogin = true
+            }
         }
     }
 
@@ -313,42 +383,46 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var localContent: some View {
-        if library.items.isEmpty {
-            VStack {
-                Spacer(minLength: 0)
-                VStack(spacing: 14) {
-                    Image(systemName: "iphone.gen3")
-                        .font(.system(size: 38))
-                        .foregroundStyle(Color.wfMuted)
-                    Text("手机本地还没有视频\n从电脑壁纸库点「下载」，或从文件导入")
-                        .font(.system(size: 14))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(Color.wfMuted)
-                    Button("从「文件」导入 mp4") {
-                        showImporter = true
+        VStack(spacing: 10) {
+            steamAccountCard
+            if library.items.isEmpty {
+                VStack {
+                    Spacer(minLength: 0)
+                    VStack(spacing: 14) {
+                        Image(systemName: "iphone.gen3")
+                            .font(.system(size: 38))
+                            .foregroundStyle(Color.wfMuted)
+                        Text("本机还没有视频\n去「探索」详情页下载，或从文件导入 MP4")
+                            .font(.system(size: 14))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(Color.wfMuted)
+                        Button("从「文件」导入 mp4") {
+                            showImporter = true
+                        }
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.wfAccent)
                     }
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.wfAccent)
+                    .padding(20)
+                    Spacer(minLength: 0)
                 }
-                .padding(20)
-                Spacer(minLength: 0)
-            }
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(library.items) { video in
-                        LibraryRow(video: video) {
-                            playingLocal = video
-                        } onDelete: {
-                            library.delete(video)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(library.items) { video in
+                            LibraryRow(video: video) {
+                                playingLocal = video
+                            } onDelete: {
+                                library.delete(video)
+                            }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 2)
+                    .padding(.bottom, 100)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 100)
             }
         }
+        .padding(.top, 2)
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {
@@ -380,11 +454,24 @@ struct LibraryRow: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(Color.wfControl)
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(Color.wfAccent)
+                    if let coverURL = video.coverURL, let uiImage = UIImage(contentsOfFile: coverURL.path) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 76, height: 60)
+                            .clipped()
+                            .overlay(Color.black.opacity(0.25))
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(Color.wfAccent)
+                    }
                 }
-                .frame(width: 60, height: 60)
+                .frame(width: 76, height: 60)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("播放 \(video.title)")

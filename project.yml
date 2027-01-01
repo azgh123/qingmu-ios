@@ -19,13 +19,16 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: Qingmu
+      - path: Vendor/zstd/lib/common
+      - path: Vendor/zstd/lib/decompress
+      - path: Vendor/lzma
     info:
       path: Qingmu/Info.plist
       properties:
         CFBundleDisplayName: 轻幕
         CFBundleName: Qingmu
         CFBundleShortVersionString: "0.1.3"
-        CFBundleVersion: "3"
+        CFBundleVersion: "4"
         CFBundleDevelopmentRegion: zh-Hans
         CFBundleLocalizations:
           - zh-Hans
@@ -45,7 +48,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.mumeijing.qingmu
         PRODUCT_NAME: Qingmu
         MARKETING_VERSION: "0.1.3"
-        CURRENT_PROJECT_VERSION: "3"
+        CURRENT_PROJECT_VERSION: "4"
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -53,6 +56,21 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
         PRODUCT_BUNDLE_PACKAGE_TYPE: APPL
+        SWIFT_OBJC_BRIDGING_HEADER: Qingmu/Bridge/BridgingHeader.h
+        GCC_C_LANGUAGE_STANDARD: gnu11
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/Qingmu/Bridge
+          - $(SRCROOT)/Vendor/zstd/lib
+          - $(SRCROOT)/Vendor/zstd/lib/common
+          - $(SRCROOT)/Vendor/zstd/lib/decompress
+          - $(SRCROOT)/Vendor/lzma
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - $(inherited)
+          - ZSTD_DISABLE_ASM=1
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lz
 
 schemes:
   Qingmu:

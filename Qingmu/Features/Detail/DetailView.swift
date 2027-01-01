@@ -5,9 +5,21 @@ struct DetailView: View {
     let item: WorkshopItem
 
     @Environment(\.openURL) private var openURL
+    @EnvironmentObject private var auth: SteamAuthManager
+    @EnvironmentObject private var library: LocalMediaStore
     @State private var fullDescription: String?
     @State private var loadingDescription = false
     @State private var showCover = false
+
+    @State private var downloader = SteamDepotDownloader()
+    @State private var isDownloading = false
+    @State private var downloadStage = ""
+    @State private var downloadFraction: Double = 0
+    @State private var downloadError: String?
+    @State private var downloadTask: Task<Void, Never>?
+    @State private var playingDownloaded: LocalVideo?
+    @State private var showSteamLogin = false
+    @State private var pendingDownloadAfterLogin = false
 
     var body: some View {
         ScrollView {
@@ -59,6 +71,30 @@ struct DetailView: View {
         }
         .fullScreenCover(isPresented: $showCover) {
             CoverViewer(url: URL(string: item.preview))
+        }
+        .fullScreenCover(item: $playingDownloaded) { video in
+            LocalPlayerView(video: video)
+        }
+        .sheet(isPresented: $showSteamLogin, onDismiss: {
+            pendingDownloadAfterLogin = false
+        }) {
+            SteamLoginSheet()
+                .environmentObject(auth)
+        }
+        .onChange(of: auth.isLoggedIn) { logged in
+            if logged && pendingDownloadAfterLogin {
+                pendingDownloadAfterLogin = false
+                showSteamLogin = false
+                startDownloadNow()
+            }
+        }
+        .alert("下载提示", isPresented: Binding(
+            get: { downloadError != nil },
+            set: { if !$0 { downloadError = nil } }
+        )) {
+            Button("好", role: .cancel) { downloadError = nil }
+        } message: {
+            Text(downloadError ?? "")
         }
     }
 
@@ -191,37 +227,138 @@ struct DetailView: View {
     // MARK: - Bottom bar
 
     private var bottomBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                if let url = item.steamPageURL {
-                    openURL(url)
+        VStack(spacing: 8) {
+            if isDownloading {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(downloadStage)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.wfText)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(Int(downloadFraction * 100))%")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color.wfAccent)
+                        Button("取消") {
+                            downloadTask?.cancel()
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.leading, 6)
+                    }
+                    ProgressView(value: downloadFraction)
+                        .tint(Color.wfAccent)
                 }
-            } label: {
-                Label("在 Steam 中查看", systemImage: "arrow.up.right.square")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(Color.wfOnAccent)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 54)
-                    .background(Color.wfAccent, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .padding(.horizontal, 4)
+                .padding(.bottom, 4)
             }
-            .buttonStyle(.plain)
 
-            if let url = item.steamPageURL {
-                ShareLink(item: url) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Color.wfText)
-                        .frame(width: 54, height: 54)
-                        .background(Color.wfControl, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            HStack(spacing: 10) {
+                Button {
+                    onMainDownloadButton()
+                } label: {
+                    Label(mainButtonTitle, systemImage: mainButtonIcon)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(Color.wfOnAccent)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .background(Color.wfAccent, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("分享作品链接")
+                .disabled(isDownloading)
+
+                if let url = item.steamPageURL {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(Color.wfText)
+                            .frame(width: 52, height: 52)
+                            .background(Color.wfControl, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("分享作品链接")
+                }
             }
+
+            HStack {
+                if let url = item.steamPageURL {
+                    Button {
+                        openURL(url)
+                    } label: {
+                        Label("在 Steam 中查看网页", systemImage: "arrow.up.right.square")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.wfMuted)
+                    }
+                }
+                Spacer()
+                Text(item.type == "视频" ? "视频类作品支持直下 MP4" : "提示：仅「视频」类型能下出可播 MP4")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.wfMuted)
+            }
+            .padding(.horizontal, 4)
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
         .padding(.bottom, 8)
         .background(Color.wfPage.ignoresSafeArea(edges: .bottom))
+    }
+
+    private var downloadedLocal: LocalVideo? {
+        library.existingDownload(workshopId: item.id)
+    }
+
+    private var mainButtonTitle: String {
+        if isDownloading { return "正在下载到手机…" }
+        if downloadedLocal != nil { return "播放已下载的视频" }
+        return "下载视频到手机"
+    }
+
+    private var mainButtonIcon: String {
+        downloadedLocal != nil ? "play.circle.fill" : "arrow.down.circle.fill"
+    }
+
+    private func onMainDownloadButton() {
+        if let existing = downloadedLocal {
+            playingDownloaded = existing
+            return
+        }
+        Task { @MainActor in
+            do {
+                try await auth.ensureLoggedIn()
+                startDownloadNow()
+            } catch {
+                pendingDownloadAfterLogin = true
+                showSteamLogin = true
+            }
+        }
+    }
+
+    private func startDownloadNow() {
+        guard !isDownloading else { return }
+        downloadError = nil
+        downloadFraction = 0
+        downloadStage = "准备下载…"
+        isDownloading = true
+
+        downloadTask = Task { @MainActor in
+            defer {
+                isDownloading = false
+                downloadTask = nil
+            }
+            do {
+                let video = try await downloader.download(item: item, auth: auth, library: library) { info in
+                    downloadStage = info.stage
+                    downloadFraction = info.fraction
+                }
+                downloadFraction = 1
+                downloadStage = "已下载到本机"
+                playingDownloaded = video
+            } catch is CancellationError {
+                downloadStage = "已取消下载"
+            } catch {
+                downloadError = error.localizedDescription
+            }
+        }
     }
 }
 

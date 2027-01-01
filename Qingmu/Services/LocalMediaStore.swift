@@ -8,9 +8,16 @@ struct LocalVideo: Identifiable, Codable, Hashable {
     let fileName: String
     let addedAt: Date
     let fileSize: Int64
+    var workshopId: String? = nil
+    var coverFileName: String? = nil
 
     var url: URL {
         LocalMediaStore.mediaDirectory.appendingPathComponent(fileName)
+    }
+
+    var coverURL: URL? {
+        guard let name = coverFileName, !name.isEmpty else { return nil }
+        return LocalMediaStore.mediaDirectory.appendingPathComponent(name)
     }
 
     var formattedSize: String {
@@ -103,8 +110,41 @@ final class LocalMediaStore: ObservableObject {
         return video
     }
 
+    /// 工坊视频直接下载完成后登记入库（移动临时文件到 LocalMedia，避免二次拷贝大文件）。
+    @discardableResult
+    func registerDownloadedVideo(movingFrom staging: URL, title: String, fileSize: Int64, coverData: Data?, workshopId: String?) throws -> LocalVideo {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: Self.mediaDirectory, withIntermediateDirectories: true)
+        let id = UUID()
+        let fileName = "\(id.uuidString).mp4"
+        let destination = Self.mediaDirectory.appendingPathComponent(fileName)
+        try? fileManager.removeItem(at: destination)
+        try fileManager.moveItem(at: staging, to: destination)
+
+        var coverName: String?
+        if let coverData, !coverData.isEmpty {
+            let cName = "\(id.uuidString)_cover.jpg"
+            let cURL = Self.mediaDirectory.appendingPathComponent(cName)
+            if (try? coverData.write(to: cURL)) != nil {
+                coverName = cName
+            }
+        }
+
+        let video = LocalVideo(id: id, title: title, fileName: fileName, addedAt: Date(), fileSize: fileSize,
+                               workshopId: workshopId, coverFileName: coverName)
+        items.insert(video, at: 0)
+        persist()
+        return video
+    }
+
+    /// 查询某工坊作品是否已下载到本机，已下载则直接返回对应条目
+    func existingDownload(workshopId: String) -> LocalVideo? {
+        items.first { $0.workshopId == workshopId && FileManager.default.fileExists(atPath: $0.url.path) }
+    }
+
     func delete(_ video: LocalVideo) {
         try? FileManager.default.removeItem(at: video.url)
+        if let cover = video.coverURL { try? FileManager.default.removeItem(at: cover) }
         items.removeAll { $0.id == video.id }
         persist()
     }
