@@ -1,0 +1,99 @@
+import SwiftUI
+import Combine
+
+enum AppearanceMode: String, CaseIterable {
+    case system
+    case light
+    case dark
+
+    var label: String {
+        switch self {
+        case .system: return "系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+}
+
+enum BrowseModeSetting: String {
+    case infinite
+    case paged
+
+    var label: String {
+        switch self {
+        case .infinite: return "无限滚动"
+        case .paged: return "分页"
+        }
+    }
+}
+
+/// 本地设置（UserDefaults），对应 Android 版的 appearanceGet / layoutGet / usageNotice。
+@MainActor
+final class AppSettings: ObservableObject {
+    static let noticeRevision = 2
+
+    @Published var appearance: AppearanceMode {
+        didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
+    }
+
+    /// 竖屏每行：2 / 3 / 4
+    @Published var portraitColumns: Int {
+        didSet { defaults.set(portraitColumns, forKey: Keys.portraitColumns) }
+    }
+
+    /// 横屏每行：2 ... 6
+    @Published var landscapeColumns: Int {
+        didSet { defaults.set(landscapeColumns, forKey: Keys.landscapeColumns) }
+    }
+
+    @Published var browseMode: BrowseModeSetting {
+        didSet { defaults.set(browseMode.rawValue, forKey: Keys.browseMode) }
+    }
+
+    @Published private(set) var noticeAccepted: Bool
+
+    private let defaults: UserDefaults
+
+    private enum Keys {
+        static let appearance = "settings.appearance"
+        static let portraitColumns = "settings.portraitColumns"
+        static let landscapeColumns = "settings.landscapeColumns"
+        static let browseMode = "settings.browseMode"
+        static let noticeRevision = "settings.noticeRevision"
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.appearance = AppearanceMode(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
+
+        let portrait = defaults.integer(forKey: Keys.portraitColumns)
+        self.portraitColumns = [2, 3, 4].contains(portrait) ? portrait : 3
+
+        let landscape = defaults.integer(forKey: Keys.landscapeColumns)
+        self.landscapeColumns = [2, 3, 4, 5, 6].contains(landscape) ? landscape : 4
+
+        self.browseMode = BrowseModeSetting(rawValue: defaults.string(forKey: Keys.browseMode) ?? "") ?? .infinite
+        self.noticeAccepted = defaults.integer(forKey: Keys.noticeRevision) >= AppSettings.noticeRevision
+    }
+
+    func acceptNotice() {
+        defaults.set(AppSettings.noticeRevision, forKey: Keys.noticeRevision)
+        noticeAccepted = true
+    }
+}

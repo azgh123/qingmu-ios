@@ -1,0 +1,61 @@
+name: Qingmu
+options:
+  bundleIdPrefix: com.mumeijing
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+
+targets:
+  Qingmu:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Qingmu
+    info:
+      path: Qingmu/Info.plist
+      properties:
+        CFBundleDisplayName: 轻幕
+        CFBundleName: Qingmu
+        CFBundleShortVersionString: "0.1.3"
+        CFBundleVersion: "1"
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations:
+          - zh-Hans
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSPhotoLibraryAddUsageDescription: 用于把本地壁纸视频保存到相册。
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mumeijing.qingmu
+        PRODUCT_NAME: Qingmu
+        MARKETING_VERSION: "0.1.3"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        PRODUCT_BUNDLE_PACKAGE_TYPE: APPL
+
+schemes:
+  Qingmu:
+    build:
+      targets:
+        Qingmu: all
+    run:
+      config: Debug
+    archive:
+      config: Release
