@@ -112,7 +112,7 @@ jobs:
           fi
 
           # Runner is Intel. Do not silently download an ARM-only executable.
-          lipo -verify_arch x86_64 "$binary"
+          lipo "$binary" -verify_arch x86_64
           version="$("$binary" --version)"
           echo "$version"
           python3 -c 'import re, sys; versions = re.findall(r"(?<![0-9.])\d+\.\d+\.\d+(?![0-9.])", sys.argv[1]); assert versions == [sys.argv[2]], "Unexpected XcodeGen version"' "$version" "$XCODEGEN_VERSION"
@@ -154,7 +154,7 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Qingmu.app Payload/Qingmu.app
           test -s Payload/Qingmu.app/Qingmu
-          lipo -verify_arch arm64 Payload/Qingmu.app/Qingmu
+          lipo Payload/Qingmu.app/Qingmu -verify_arch arm64
           plutil -lint Payload/Qingmu.app/Info.plist
           zip -r -q Qingmu-unsigned.ipa Payload
           unzip -tq Qingmu-unsigned.ipa
