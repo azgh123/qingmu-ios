@@ -361,7 +361,7 @@ final class SteamDepotDownloader: @unchecked Sendable {
         keyReq.addVarint(1, UInt64(Self.appID))
         keyReq.addVarint(2, UInt64(Self.appID))
         let keyMsg = try await cm.sendRequest(emsg: 5438, body: keyReq.data, timeoutSeconds: 20)
-        guard keyMsg.emsg == 5439 else { throw SteamAuthError.serviceResult(keyMsg.emsg, "期望仓库密钥响应") }
+        guard keyMsg.emsg == 5439 else { throw SteamAuthError.serviceResult(Int32(keyMsg.emsg), "期望仓库密钥响应") }
         let keyBody = keyMsg.bodyFields
         guard keyBody.int32(1, default: 2) == 1 else {
             throw SteamAuthError.serviceResult(keyBody.int32(1), "获取视频仓库密钥失败（部分作品账号未拥有或需订阅）")

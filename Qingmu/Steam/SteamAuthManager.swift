@@ -365,9 +365,11 @@ final class SteamAuthManager: ObservableObject {
     var savedGuardData: String { defaults.string(forKey: Keys.guardData) ?? "" }
 
     func isConnectedNow() async -> Bool {
-        let isLogged = isLoggedIn
-        if !isLogged { return false }
-        return await cm.isConnected && await cm.isLoggedOn
+        let logged = isLoggedIn
+        if !logged { return false }
+        let connected = await cm.isConnected
+        if !connected { return false }
+        return await cm.isLoggedOn
     }
 
     /// 确保 CM 已登录；未登录时抛出 AuthRequiredError 让界面弹出登录窗口

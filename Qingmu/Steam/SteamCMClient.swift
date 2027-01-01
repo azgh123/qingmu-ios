@@ -299,16 +299,16 @@ actor SteamCMClient {
                     do {
                         try await self.sendRaw(emsg: emsg, body: body, targetJobName: targetJobName, jobSource: jobID)
                     } catch {
-                        self.completeJob(jobID, error: error)
+                        await self.completeJob(jobID, error: error)
                     }
                 }
                 Task { [self] in
                     try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                    self.completeJob(jobID, error: SteamCMError.timeout(targetJobName ?? "请求 \(emsg)"))
+                    await self.completeJob(jobID, error: SteamCMError.timeout(targetJobName ?? "请求 \(emsg)"))
                 }
             }
         } onCancel: {
-            Task { [self] in self.completeJob(jobID, error: CancellationError()) }
+            Task { [self] in await self.completeJob(jobID, error: CancellationError()) }
         }
     }
 
@@ -431,16 +431,16 @@ actor SteamCMClient {
                         try await self.sendRaw(emsg: Self.emClientLogon, body: body.data,
                                                forceSessionID: 0, forceSteamID: initialSteamID)
                     } catch {
-                        self.failLogOn(error)
+                        await self.failLogOn(error)
                     }
                 }
                 Task { [self] in
                     try? await Task.sleep(nanoseconds: 20_000_000_000)
-                    self.failLogOn(SteamCMError.timeout("Steam 登录"))
+                    await self.failLogOn(SteamCMError.timeout("Steam 登录"))
                 }
             }
         } onCancel: {
-            Task { [self] in self.failLogOn(CancellationError()) }
+            Task { [self] in await self.failLogOn(CancellationError()) }
         }
 
         let eresult = response.bodyFields.int32(1, default: 2)

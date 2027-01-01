@@ -78,9 +78,9 @@ enum ProtoValue {
 
 typealias ProtoFields = [Int: [ProtoValue]]
 
-struct ProtoDecoder {
+final class ProtoDecoder {
     let data: Data
-    private(set) var pos: Int = 0
+    private var pos: Int
 
     init(_ data: Data) {
         self.data = data
@@ -89,7 +89,7 @@ struct ProtoDecoder {
 
     var hasMore: Bool { pos < data.endIndex }
 
-    mutating func readVarint() throws -> UInt64 {
+    func readVarint() throws -> UInt64 {
         var result: UInt64 = 0
         var shift: UInt64 = 0
         while shift < 64 {
@@ -103,14 +103,14 @@ struct ProtoDecoder {
         throw ProtoError.malformed
     }
 
-    mutating func readFixed32() throws -> UInt32 {
+    func readFixed32() throws -> UInt32 {
         guard pos + 4 <= data.endIndex else { throw ProtoError.truncated }
         let v = UInt32(data[pos]) | (UInt32(data[pos + 1]) << 8) | (UInt32(data[pos + 2]) << 16) | (UInt32(data[pos + 3]) << 24)
         pos += 4
         return v
     }
 
-    mutating func readFixed64() throws -> UInt64 {
+    func readFixed64() throws -> UInt64 {
         guard pos + 8 <= data.endIndex else { throw ProtoError.truncated }
         var v: UInt64 = 0
         for i in 0..<8 {
@@ -120,14 +120,14 @@ struct ProtoDecoder {
         return v
     }
 
-    mutating func readBytes(_ count: Int) throws -> Data {
+    func readBytes(_ count: Int) throws -> Data {
         guard count >= 0, pos + count <= data.endIndex else { throw ProtoError.truncated }
         let sub = data.subdata(in: pos..<(pos + count))
         pos += count
         return sub
     }
 
-    mutating func decodeAll() -> ProtoFields {
+    func decodeAll() -> ProtoFields {
         var fields: ProtoFields = [:]
         while hasMore {
             do {
