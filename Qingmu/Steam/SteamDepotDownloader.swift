@@ -82,6 +82,7 @@ private final class DownloadWriterBox: @unchecked Sendable {
     let progressLock = NSLock()
     var writtenBytes: Int64 = 0
     var lastReport = Date.distantPast
+    private var isClosed = false
 
     init(url: URL, size: UInt64) throws {
         FileManager.default.createFile(atPath: url.path, contents: nil)
@@ -108,8 +109,10 @@ private final class DownloadWriterBox: @unchecked Sendable {
 
     func close() {
         writeLock.lock()
+        defer { writeLock.unlock() }
+        guard !isClosed else { return }
+        isClosed = true
         try? handle.close()
-        writeLock.unlock()
     }
 }
 

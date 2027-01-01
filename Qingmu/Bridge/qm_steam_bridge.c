@@ -80,11 +80,18 @@ int qm_sha1_file(const char *path, uint8_t out20[20]) {
     if (!f) return 0;
     CC_SHA1_CTX ctx;
     CC_SHA1_Init(&ctx);
-    unsigned char buf[1024 * 1024];
+    // 注意：iOS 主线程栈只有 1MB，缓冲区必须放堆上，不能用大块栈数组
+    const size_t chunkSize = 64 * 1024;
+    unsigned char *buf = (unsigned char *)malloc(chunkSize);
+    if (!buf) {
+        fclose(f);
+        return 0;
+    }
     size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    while ((n = fread(buf, 1, chunkSize, f)) > 0) {
         CC_SHA1_Update(&ctx, buf, (CC_LONG)n);
     }
+    free(buf);
     fclose(f);
     CC_SHA1_Final(out20, &ctx);
     return 1;
