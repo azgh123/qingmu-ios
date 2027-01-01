@@ -73,6 +73,36 @@ final class LocalMediaStore: ObservableObject {
         return video
     }
 
+    /// 从 URLSession 下载完成的临时文件导入（复制进沙盒，避免临时目录被系统清理后失败）。
+    @discardableResult
+    func importDownloadedFile(at source: URL, title: String, ext: String = "mp4") throws -> LocalVideo {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: Self.mediaDirectory, withIntermediateDirectories: true)
+
+        let cleanExt = ext.trimmingCharacters(in: CharacterSet(charactersIn: ".")).isEmpty
+            ? "mp4"
+            : ext.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let id = UUID()
+        let fileName = "\(id.uuidString).\(cleanExt)"
+        let destination = Self.mediaDirectory.appendingPathComponent(fileName)
+        try? fileManager.removeItem(at: destination)
+        try fileManager.copyItem(at: source, to: destination)
+
+        let attributes = try? fileManager.attributesOfItem(atPath: destination.path)
+        let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let video = LocalVideo(
+            id: id,
+            title: cleanTitle.isEmpty ? "电脑壁纸视频" : cleanTitle,
+            fileName: fileName,
+            addedAt: Date(),
+            fileSize: size
+        )
+        items.insert(video, at: 0)
+        persist()
+        return video
+    }
+
     func delete(_ video: LocalVideo) {
         try? FileManager.default.removeItem(at: video.url)
         items.removeAll { $0.id == video.id }

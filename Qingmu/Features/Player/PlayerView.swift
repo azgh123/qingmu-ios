@@ -5,7 +5,8 @@ import UIKit
 /// 全屏循环播放；单指横滑调进度、左半屏竖滑调亮度、右半屏竖滑调音量；轻点显隐控件，双击暂停；
 /// 「旋转」按 0° → 90° → 180° → 270° 循环；「铺满 / 适应」切换裁切方式。
 struct LocalPlayerView: View {
-    let video: LocalVideo
+    let title: String
+    let subtitle: String
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: LocalPlayerModel
@@ -29,8 +30,15 @@ struct LocalPlayerView: View {
     @State private var hudTask: Task<Void, Never>?
 
     init(video: LocalVideo) {
-        self.video = video
+        self.title = video.title
+        self.subtitle = "本地视频 · 循环播放"
         _model = StateObject(wrappedValue: LocalPlayerModel(url: video.url))
+    }
+
+    init(title: String, url: URL, subtitle: String = "Wi-Fi 直连 · 循环播放") {
+        self.title = title
+        self.subtitle = subtitle
+        _model = StateObject(wrappedValue: LocalPlayerModel(url: url))
     }
 
     var body: some View {
@@ -134,11 +142,11 @@ struct LocalPlayerView: View {
             .accessibilityLabel("关闭")
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(video.title)
+                Text(title)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text("本地视频 · 循环播放")
+                Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.65))
             }

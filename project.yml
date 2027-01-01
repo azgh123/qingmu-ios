@@ -25,7 +25,7 @@ targets:
         CFBundleDisplayName: 轻幕
         CFBundleName: Qingmu
         CFBundleShortVersionString: "0.1.3"
-        CFBundleVersion: "2"
+        CFBundleVersion: "3"
         CFBundleDevelopmentRegion: zh-Hans
         CFBundleLocalizations:
           - zh-Hans
@@ -35,13 +35,17 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSPhotoLibraryAddUsageDescription: 用于把本地壁纸视频保存到相册。
+        NSLocalNetworkUsageDescription: 用于通过局域网连接电脑上的壁纸视频服务器，直接播放或下载电脑里的视频。
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mumeijing.qingmu
         PRODUCT_NAME: Qingmu
         MARKETING_VERSION: "0.1.3"
-        CURRENT_PROJECT_VERSION: "2"
+        CURRENT_PROJECT_VERSION: "3"
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

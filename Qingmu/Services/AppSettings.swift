@@ -71,6 +71,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(steamAPIKey, forKey: Keys.steamAPIKey) }
     }
 
+    /// 电脑壁纸视频服务器的局域网地址（如 10.60.252.124 或 http://10.60.252.124:18765）
+    @Published var pcServerInput: String {
+        didSet { defaults.set(pcServerInput, forKey: Keys.pcServerInput) }
+    }
+
     @Published private(set) var noticeAccepted: Bool
 
     private let defaults: UserDefaults
@@ -82,6 +87,7 @@ final class AppSettings: ObservableObject {
         static let browseMode = "settings.browseMode"
         static let noticeRevision = "settings.noticeRevision"
         static let steamAPIKey = "settings.steamAPIKey"
+        static let pcServerInput = "settings.pcServerInput"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -96,6 +102,7 @@ final class AppSettings: ObservableObject {
 
         self.browseMode = BrowseModeSetting(rawValue: defaults.string(forKey: Keys.browseMode) ?? "") ?? .infinite
         self.steamAPIKey = defaults.string(forKey: Keys.steamAPIKey) ?? ""
+        self.pcServerInput = defaults.string(forKey: Keys.pcServerInput) ?? "10.60.252.124"
         self.noticeAccepted = defaults.integer(forKey: Keys.noticeRevision) >= AppSettings.noticeRevision
     }
 
