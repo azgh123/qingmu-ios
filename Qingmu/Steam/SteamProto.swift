@@ -211,6 +211,24 @@ extension Dictionary where Key == Int, Value == [ProtoValue] {
         guard let last = self[field]?.last, case .bytes(let d) = last else { return nil }
         return d
     }
+
+    /// 兼容 proto2 unpacked 与 proto3 packed 两种 repeated 整数编码
+    func repeatedUInts(_ field: Int) -> [UInt64] {
+        var result: [UInt64] = []
+        for value in self[field] ?? [] {
+            switch value {
+            case .varint(let v): result.append(v)
+            case .fixed32(let v): result.append(UInt64(v))
+            case .fixed64(let v): result.append(v)
+            case .bytes(let data):
+                let dec = ProtoDecoder(data)
+                while dec.hasMore {
+                    if let v = try? dec.readVarint() { result.append(v) } else { break }
+                }
+            }
+        }
+        return result
+    }
 }
 
 /// 底层字节读取小工具
