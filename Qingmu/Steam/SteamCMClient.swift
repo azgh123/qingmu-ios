@@ -367,7 +367,7 @@ actor SteamCMClient {
             sessionID = header.int32(2)
             let sid = header.uint(1)
             if sid != 0 { steamID = sid }
-            cellID = msg.bodyFields.uint(7, default: UInt64(cellID))
+            cellID = UInt32(truncatingIfNeeded: msg.bodyFields.uint(7, default: UInt64(cellID)))
             let cont = logonContinuation
             logonContinuation = nil
             cont?.resume(returning: msg)
